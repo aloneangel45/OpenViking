@@ -196,10 +196,8 @@ class CompileRequest(BaseModel):
                     not isinstance(args["session-id"], str) or not args["session-id"].strip()
                 ):
                     raise ValueError("args.session-id must be a non-empty string")
-                data = {
-                    **data,
-                    "args": {k: args[k] for k in ("owner_user_id", "session-id") if k in args},
-                }
+                allowed = ("owner_user_id", "session-id", "loop_turn")
+                data = {**data, "args": {k: args[k] for k in allowed if k in args}}
             return data
         inputs = CompileInputs.model_validate(data)
         if "owner_user_id" in (inputs.args or {}):
@@ -740,10 +738,9 @@ class CompileService:
             # Omitted and explicit self owners share a retry identity.
             if owner_user_id != ctx.user.user_id:
                 submitted["args"] = {"owner_user_id": owner_user_id}
-            if "session-id" in (request.args or {}):
-                conversation_id = request.args["session-id"]
-                inputs.args = {**(inputs.args or {}), "session-id": conversation_id}
-                submitted.setdefault("args", {})["session-id"] = conversation_id
+            for key in (request.args or {}).keys() - {"owner_user_id"}:
+                inputs.args = {**(inputs.args or {}), key: request.args[key]}
+                submitted.setdefault("args", {})[key] = request.args[key]
         else:
             record = None
             inputs = self._normalize_request_uris(request, ctx)

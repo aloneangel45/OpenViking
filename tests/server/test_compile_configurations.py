@@ -173,8 +173,8 @@ def test_named_execution_rejects_invalid_owner(owner):
         CompileRequest.model_validate({"compile_name": "wiki", "args": {"owner_user_id": owner}})
 
 
-@pytest.mark.parametrize("selection", [{}, {"owner_user_id": "alice"}, {"session-id": "cmp_first"}])
-def test_named_execution_keeps_only_owner_and_conversation(selection):
+def test_named_execution_keeps_supported_args():
+    selection = {"owner_user_id": "alice", "session-id": "cmp_first", "loop_turn": 300}
     request = CompileRequest.model_validate(
         {"compile_name": "wiki", "args": {**selection, "model_name": "ignored", "mode": "full"}}
     )
@@ -472,11 +472,14 @@ async def test_delegated_execution_owner_actor_and_retries(service, app, client,
             json={
                 **SAVED_INPUTS,
                 "instruction": owner,
-                "args": {"owner_user_id": owner, "model_name": "saved"},
+                "args": {"owner_user_id": owner, "model_name": "saved", "loop_turn": 200},
             },
         )
         assert created.status_code == 200, created.text
-    payload = {"compile_name": name, "args": {"owner_user_id": "alice", "session-id": "cmp_first"}}
+    payload = {
+        "compile_name": name,
+        "args": {"owner_user_id": "alice", "session-id": "cmp_first", "loop_turn": 300},
+    }
     headers = {"Idempotency-Key": "compile-delegated-owner"}
     response = await client.post(
         "/api/v1/compile",
@@ -498,17 +501,20 @@ async def test_delegated_execution_owner_actor_and_retries(service, app, client,
     )
     assert runtime.calls[0]["args"]["model_name"] == "saved"
     assert runtime.calls[0]["args"]["session-id"] == "cmp_first"
-    assert "session-id" not in (await store.get(ctx.account_id, "alice", name))["args"]
+    assert runtime.calls[0]["args"]["loop_turn"] == 300
+    saved_args = (await store.get(ctx.account_id, "alice", name))["args"]
+    assert "session-id" not in saved_args and saved_args["loop_turn"] == 200
     assert "owner_user_id" not in runtime.calls[0]["args"]
     repeated = await client.post("/api/v1/compile", json=payload, headers=headers)
     assert repeated.status_code == 202, repeated.text
     assert repeated.json()["result"]["task_id"] == task_id
-    changed_session = await client.post(
-        "/api/v1/compile",
-        json={**payload, "args": {**payload["args"], "session-id": "cmp_other"}},
-        headers=headers,
-    )
-    assert changed_session.status_code == 409, changed_session.text
+    for override in ({"session-id": "cmp_other"}, {"loop_turn": 400}):
+        changed = await client.post(
+            "/api/v1/compile",
+            json={**payload, "args": {**payload["args"], **override}},
+            headers=headers,
+        )
+        assert changed.status_code == 409, changed.text
     conflict = await client.post(
         "/api/v1/compile",
         json={"compile_name": name, "args": {"owner_user_id": "bob"}},
